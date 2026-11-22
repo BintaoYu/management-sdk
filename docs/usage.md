@@ -5,27 +5,39 @@
 
 ## 连接与调用边界
 
-`ManagementClient()` 默认连接 Apps `http://127.0.0.1:8080`，等待预算为 10 秒；
-可显式设置 `ManagementClient(base_url, timeout=5)`；本机非浏览器调用无需凭据，按Apps服务所属管理员处理。SDK内部仅获取运行上下文，不请求或传递认证材料。
-客户端不使用环境 HTTP 代理，不跟随重定向；同一实例按顺序调用。
+`ManagementClient()` 默认连接 Apps `tcp://127.0.0.1:8081`。`ManagementClient("udp://127.0.0.1:8081", timeout=5)` 显式选择 UDP。等待预算按请求计算，默认 10 秒。首次操作可能先发起独立的会话查询。同一实例按顺序调用。
+
+Apps 的 SDK 监听器绑定本机 IPv4 回环地址。调用沿用 Apps 服务所属管理员权限。自定义端口时，用 `industrial web --management-port PORT` 启动 Apps，并同步修改客户端地址。
 
 `list_runtimes()` 返回 Apps 静态设备目录；`ManagementClient(..., runtime_id="right")` 将所有请求及会话绑定到该目标。
-不提供目标时沿用工程默认 Runtime；默认端点存在歧义时明确拒绝。SDK 不将操作广播到所有设备。
+省略目标时沿用工程默认 Runtime。默认端点存在歧义时返回 `MG_RUNTIME_AMBIGUOUS`。
 
-## 客户端模块边界（设计）
+### 从 0.5 升级
 
-当前实现仍集中在 `src/management_sdk/client.py`，公共导入、`ManagementClient` 和 `ManagementError` 保持。
-为独立开发和测试预留以下逻辑边界；本节不表示新增文件、传输选项或插件入口。
+1. 启动提供 `apps-management/1` 的 Apps。
+2. 将 SDK 构造参数中的 HTTP 地址换为 `tcp://127.0.0.1:8081`、`udp://127.0.0.1:8081` 或实际配置的管理地址。未指定地址时默认使用 TCP。
+3. 读取 `ManagementError.status` 获取服务端状态。`http_status` 仍可作为兼容属性。先执行类型或状态查询验证连接。
+
+## 客户端模块边界
+
+`client.py` 维护公共调用、会话和错误语义。`transport.py` 负责 TCP/UDP 收发、帧大小和超时。公共导入为 `ManagementClient` 和 `ManagementError`。
 
 | 边界 | 职责与约束 |
 | --- | --- |
 | 公共管理接口 | 实例/类型、连接、参数、事件与 FB 生命周期方法；不依赖 Apps 私有源码或本机 Runtime 动态库 |
 | 协议与运行上下文 | 请求/响应校验、目标/会话/激活关联、修订和错误解释；保留结果未知，不自动刷新后重放 |
-| HTTP 适配 | 地址、超时、有界收发、关联 ID 和协议错误；不决定应用目标，不自行切换设备或重试修改 |
+| Socket 传输 | 按地址选择 TCP/UDP，限制帧大小并执行等待预算 |
 | 包与测试 | 标准库运行依赖、稳定导入和独立安装；loopback 协议测试与实际 Apps/Runtime 集成分别验证 |
 
-后续有明确维护需求时才按这些边界拆分实现，通过内部受控注入验证传输失败及上下文变化；
-不要求每类业务方法单独成包，也不预留 API 凭据认证。发布版本与已验证范围仍见[验证说明](verification.md)。
+## Socket 协议
+
+`apps-management/1` 使用 UTF-8 JSON。TCP 每次连接交换一请求一响应，每帧以 4 字节网络序长度开头。请求帧体最多 2 MiB 加 8 KiB，响应帧体最多 16 MiB。UDP 每个数据报承载一份完整 JSON 请求或响应，上限 60 KiB。大批量查询和拓扑更新可选 TCP。
+
+请求包含 `api`、`request_id`、`operation`、`runtime_id`、`context` 和 `body`。`operation` 是命令分段数组，例如 `["parameters", "read"]`。不选 Runtime 或没有请求体时，对应字段用 `null`。客户端先调用 `["session"]` 获取当前管理上下文，再用该上下文查询或修改运行中的应用。
+
+UDP 额外携带 `sent_at`，以 Unix 整秒计。Apps 只接纳距服务端时间不足 30 秒的过去时间戳，允许最多 5 秒的时钟超前，并在接纳窗口内忽略重复 ID。响应包含 `api`、`schema_version`、`status`、`ok`、原 `request_id`，以及 `result` 或 `error`。
+
+请求超限在发送前报告 `SDK_REQUEST_SIZE`。如果 Apps 已处理请求，但回执超出传输上限，返回 `MG_RESPONSE_SIZE`。对于写操作，先通过 TCP 新建客户端读回实际状态，再决定后续动作。SDK 在超时、断线或回执丢失后不会重发或改用另一种传输。
 
 ## 类型库与已部署实例
 
@@ -91,7 +103,7 @@ print(created["completed"], created["applied"])
 批量接口保持实例、算法、端口和部署位置，允许同批替换 Data 驱动以及修改 Event 连接。先读取当前版本并规划，审阅候选图与影响范围后，显式提交相同的变更、版本、摘要和激活身份：
 
 ```python
-client = ManagementClient("http://127.0.0.1:8080", timeout=70)
+client = ManagementClient("tcp://127.0.0.1:8081", timeout=70)
 changes = [
     {"operation": "DELETE", "type": "Data", "source": "app.Source.A", "destination": "app.Sink.X"},
     {"operation": "CREATE", "type": "Data", "source": "app.Source.B", "destination": "app.Sink.X"},
@@ -111,7 +123,7 @@ print(client.get_status()["topology_update"])
 应用被隔离时仍可查询事务并显式调用 `recover_topology_update(transaction_id, action="abort"|"finish")`。
 提交前可请求恢复旧图，提交决定后只能 finish；Runtime 核验当前事务、参与者和决策，SDK 不自行回滚。
 单端 `completed` 仅在 Operation 成功时为 true；跨端仅在所有参与者发布并放行后为 true。partial、失败、结果未知和业务执行完成各自判断。
-超时不会取消或重发工作；先读取原事务状态。`timeout_ms` 为 Runtime 的 1..60000 ms 等待预算，客户端 HTTP `timeout` 应留出额外处理时间。
+超时不会取消或重发工作；先读取原事务状态。`timeout_ms` 为 Runtime 的 1..60000 ms 等待预算，客户端 `timeout` 应留出额外处理时间。
 
 单 Runtime 支持 SHM/TCP/UDP、既有背压 profile、受支持的 Basic-FB C++/Python 托管边界；SDK 0.22 的 Runtime 可核验托管载荷引用排空，支持内联与缓冲区 Event。
 已部署的 SYS 可经同一接口协调其全部 Runtime：`plan.distributed=true` 时，`plans` 和 `participants` 封存每端会话、版本和物理 owner，返回的共同摘要须原样提交。
@@ -120,7 +132,7 @@ print(client.get_status()["topology_update"])
 失败后用该共同事务 ID 显式恢复；未知修改保留 `outcome_unknown`，不自动重发。
 
 跨端当前为同 ABI、非分类 TCP/UDP 的 `event-bytes-with/2`，保留 `inline-event-with/1` 兼容；大载荷传实际字节，接收端重建本机缓冲区/FrameRef，不传共享内存引用。远端 WITH Data 的发布者须与 Event 来源同容器；本地 Data 来源可独立。
-其他设备上的独立 Data、注册 I/O、未托管引用、不同 ABI 和物理设备资格分别验证，不支持的组合明确拒绝。管理客户端版本保持 0.5；载荷能力取决于目标 Runtime 与匹配的原生 SDK。
+其他设备上的独立 Data、注册 I/O、未托管引用、不同 ABI 和物理设备资格分别验证，不支持的组合明确拒绝。业务载荷能力取决于目标 Runtime 与匹配的原生 SDK。
 Runtime 选择只绑定客户端上下文，参与范围仍由该 SYS 的完整设备目录确定；连接/提交完成不等于物理设备动作完成。
 
 ## 参数读写与事件触发
@@ -134,7 +146,7 @@ print(receipt["accepted"], receipt["request_id"])
 
 参数赋值不会触发事件。读写直接使用 JSON 布尔、整数、有限实数及固定长度数组，不做
 字符串/数字或布尔/整数转换。WRITE 必须实际 Operation 成功才返回 completed=true；
-HTTP 200 中嵌套的 failed/partial/running 不会被包装成成功。
+服务端保留 Operation 的 failed、partial 和 running 状态。
 
 `trigger_event(reference)` 只触发已声明输入事件，返回接纳结果；accepted=true 不代表执行
 完成。普通接口不暴露 Base64 或原始 ABI 载荷。需要确认 handler 完成时，查询 get_status 的
@@ -149,18 +161,17 @@ from management_sdk import ManagementError
 try:
     client.trigger_event("app.Source.REQ")
 except ManagementError as error:
-    print(error.code, error.http_status, error.request_id, error.details)
+    print(error.code, error.status, error.request_id, error.details)
     if error.outcome_unknown:
         print("结果未知；核对当前状态及命令记录，不自动重发")
 ```
 
-ManagementError 保留 http_status、服务端 code、request_id、details、完整 response 以及
-outcome_unknown。Runtime 拒绝原因及嵌套 Operation/事件拒绝回执保留在 details 中。
+ManagementError 保留 status、服务端 code、request_id、details、完整 response 和 outcome_unknown。
+兼容属性 http_status 是 status 的别名。Runtime 拒绝原因及嵌套 Operation/事件拒绝回执保留在 details 中。
 MG_NO_CURRENT、MG_MULTIPLE_CURRENT、MG_NOT_READY、MG_IDENTITY_UNCONFIRMED 说明当前应用
 不能安全确定；RD721 是连接修订冲突；MG_EVENT_REJECTED 保留 accepted=false 与 Reason。
 客户端网络/格式错误使用 SDK_TIMEOUT、SDK_TRANSPORT、SDK_PROTOCOL。
-HTTP响应中途截断及其他HTTP协议异常统一转换为ManagementError，保留本次request_id及已收到的HTTP状态。
-修改请求无法确认结果时outcome_unknown=true；响应读取失败不触发自动重发。
+连接失败、响应截断和协议错误均转换为 ManagementError，并保留本次 request_id。发送后无法关联或确认修改结果时，outcome_unknown=true。
 
 运行应用、激活或 Runtime/Apps 会话变化时，返回 MG_SESSION_CHANGED 或 RD017；浏览器会话另受 CSRF 校验。
 旧客户端不会自动刷新后重放命令；请新建 ManagementClient、重新查询实例，再明确决定新操作。
@@ -168,8 +179,7 @@ HTTP响应中途截断及其他HTTP协议异常统一转换为ManagementError，
 客户端超时不取消已接纳工作，也不自动重发连接变更、参数写入或事件。异常的 request_id 可与
 get_status 中有界 commands / 事件接纳记录关联；记录缺失不能推断成功或失败。
 
-当前 ManagementClient（0.5.0）仅接受 Apps 协议；0.1 的 Runtime 直连接口已移除。不要把
-base_url 指向 Runtime 的 18080 端口。
+客户端连接 Apps 的管理端口。由 Apps 根据工程中的 Runtime 目录选择目标。
 
 ## 示例、测试与打包
 

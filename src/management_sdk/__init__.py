@@ -1,5 +1,5 @@
-"""Dependency-free HTTP management of the current application through Apps HTTP."""
+"""Dependency-free TCP and UDP management of the current application through Apps."""
 from .client import ManagementClient, ManagementError
 
 __all__ = ["ManagementClient", "ManagementError"]
-__version__ = "0.5.0"
+__version__ = "0.6.0"

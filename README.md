@@ -1,13 +1,13 @@
 # Management SDK
 
-Management SDK 是同步 Python 客户端，通过 Apps HTTP 查询和管理当前运行的工业应用。
+Management SDK 是同步 Python 客户端，通过 Apps 的 TCP 或 UDP 管理当前运行的工业应用。
 你只需要实例、类型与端口名称；Apps 会解析应用、部署和修订身份。
 
 要求 Python 3.9+，运行时仅依赖标准库。本仓库可以独立使用，无需复制平台源码或原生动态库。
 
 ## 安装
 
-当前源码版本为 0.5.0，支持多 Runtime 选择、功能块生命周期和固定实例 Event/Data 批量拓扑接口，不接受 API 凭据参数。分发状态见[验证记录](docs/verification.md)。
+当前源码版本为 0.6.0，支持多 Runtime 选择、功能块生命周期和固定实例 Event/Data 批量拓扑接口。分发状态见[验证记录](docs/verification.md)。
 
 安装前核对检出或 wheel 的版本。首次使用按以下步骤获取源码并安装；已有配套检出或分发包时可直接安装。
 
@@ -24,18 +24,19 @@ Windows 使用 `.venv\Scripts\activate` 激活环境。也可以在已有平台�
 
 ## 第一次调用
 
-管理员需先启动 Apps / Runtime 并部署、激活应用。SDK 默认连接 Apps 的 `8080` 端口：
+先启动支持 `apps-management/1` 的 Apps 和 Runtime，再部署并激活应用。SDK 默认连接 Apps 本机的 `tcp://127.0.0.1:8081`。用 `udp://` 选择同端口的 UDP。旧客户端升级步骤见[从 0.5 升级](docs/usage.md#从-05-升级)。
 
 ```python
 from management_sdk import ManagementClient
 
-client = ManagementClient("http://127.0.0.1:8080", timeout=10)
+client = ManagementClient()  # tcp://127.0.0.1:8081
+# client = ManagementClient("udp://127.0.0.1:8081", timeout=10)
 print(client.list_instances())
 print(client.get_connections())
 print(client.get_status())
 ```
 
-本机回环调用按 Apps 服务所属管理员访问；客户端保留 Runtime/激活上下文校验和请求关联，未知修改不重发。远端浏览器按自己的登录会话访问。
+本机回环调用沿用 Apps 服务所属管理员权限，无需凭据。客户端核对 Runtime 与激活上下文，并以请求 ID 关联回执。修改结果未知时先查询原操作。
 
 目标是所选 Runtime 实际激活的唯一应用；前端正在编辑的工程不会改变目标。
 没有运行应用返回 `MG_NO_CURRENT`，有多个候选返回 `MG_MULTIPLE_CURRENT`。
@@ -44,7 +45,7 @@ print(client.get_status())
 多个设备时，先用 `client.list_runtimes()` 查看 Apps 已配置的静态目录，再显式选择目标：
 
 ```python
-client = ManagementClient("http://127.0.0.1:8080", runtime_id="right")
+client = ManagementClient("tcp://127.0.0.1:8081", runtime_id="right")
 print(client.list_instances())
 ```
 
@@ -86,11 +87,12 @@ except ManagementError as error:
 
 ```bash
 python examples/manage.py --types
+python examples/manage.py --endpoint udp://127.0.0.1:8081 --types
 python examples/manage.py
 python examples/manage.py --write app.Source.IN --value 42
 python examples/manage.py --trigger app.Source.REQ
 python -m unittest discover -s tests -v
 ```
 
-测试使用 loopback 模拟 Apps。打包与实机验证记录见[验证说明](docs/verification.md)，
+测试使用 TCP 和 UDP 的本地回环夹具。打包与实机验证记录见[验证说明](docs/verification.md)，
 公共调用与错误语义见[使用说明](docs/usage.md)，开发与交付约束见[协作规则](AGENTS.md)。

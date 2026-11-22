@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "management-sdk"
-version = "0.5.0"
-description = "Standalone HTTP management client for the current application in Industrial Apps"
+version = "0.6.0"
+description = "Standalone TCP and UDP management client for the current application in Industrial Apps"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = []

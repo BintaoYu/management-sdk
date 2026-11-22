@@ -5,8 +5,8 @@ from management_sdk import ManagementClient, ManagementError
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Manage the one running application through Apps HTTP")
-    parser.add_argument("--base-url", default="http://127.0.0.1:8080")
+    parser = argparse.ArgumentParser(description="Manage the one running application through Apps TCP or UDP")
+    parser.add_argument("--endpoint", "--base-url", default="tcp://127.0.0.1:8081")
     parser.add_argument("--timeout", type=float, default=10)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--types", action="store_true")
@@ -19,7 +19,7 @@ def main():
         parser.error("--write requires --value")
     if args.value is not None and not args.write:
         parser.error("--value requires --write")
-    client = ManagementClient(args.base_url, timeout=args.timeout)
+    client = ManagementClient(args.endpoint, timeout=args.timeout)
     try:
         if args.types:
             result = client.list_block_types()
@@ -35,7 +35,7 @@ def main():
             result = {"instances": client.list_instances(), "connections": client.get_connections(), "status": client.get_status()}
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except ManagementError as error:
-        print(json.dumps({"code": error.code, "http_status": error.http_status,
+        print(json.dumps({"code": error.code, "status": error.status,
                           "request_id": error.request_id, "details": error.details,
                           "outcome_unknown": error.outcome_unknown}, ensure_ascii=False, indent=2))
         return 1

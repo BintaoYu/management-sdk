@@ -1,15 +1,18 @@
-"""Offline Apps HTTP contract tests; only a loopback fake server is started."""
-import http.client
+"""Protocol tests against loopback TCP and UDP fixtures."""
+import socket
+import socketserver
+import struct
 import json
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from management_sdk import ManagementClient, ManagementError
 
 
-class ProtocolTests(unittest.TestCase):
+class ProtocolTests:
+    protocol = "tcp"
+
     def test_topology_plan_apply_recovery_preserve_reviewed_identity(self):
         changes = [{'operation': 'DELETE', 'type': 'Event', 'source': 'A.OUT', 'destination': 'B.IN'}]
         plan = {'expected_revision': 7, 'plan_sha256': 'd' * 64, 'activation_id': 'active-one'}
@@ -20,7 +23,7 @@ class ProtocolTests(unittest.TestCase):
         self.client.recover_topology_update('transaction-one', action='finish')
         self.assertEqual(self.calls[-1][1], {'transaction_id': 'transaction-one', 'action': 'finish', 'timeout_ms': 5000})
         self.assertEqual([p for p, _, _ in self.calls], ['session', 'topology/plan', 'topology/apply', 'topology/recover'])
-        self.assertTrue(all(h['X-Management-Context'] == self.context for p, b, h in self.calls[1:]))
+        self.assertTrue(all(h['context'] == self.context for p, b, h in self.calls[1:]))
 
     def test_topology_timeout_separates_validation_from_unknown_writes(self):
         self.client.list_instances()
@@ -49,46 +52,65 @@ class ProtocolTests(unittest.TestCase):
     def setUp(self):
         self.calls = []
         self.context = "current-one"
-        self.csrf = "csrf-one"
-        self.reply = lambda p, b: (200, [])
+        self.reply = lambda operation, body: (200, [])
         self.truncate = False
+        self.wrong_id = False
         owner = self
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args): pass
-            def handle_request(self):
-                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                body = json.loads(raw) if raw else None
-                path = self.path.removeprefix("/api/v1/management/")
-                owner.calls.append((path, body, dict(self.headers)))
-                if path == "session":
-                    status, result = 200, {"csrf_token": owner.csrf, "context": owner.context}
-                else: status, result = owner.reply(path, body)
-                if isinstance(result, bytes): data = result
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                if owner.protocol == "tcp":
+                    stream = self.request.makefile("rb")
+                    with stream:
+                        size, = struct.unpack("!I", stream.read(4))
+                        raw = stream.read(size)
                 else:
-                    envelope = {"schema_version": 1, "ok": status < 400, "request_id": self.headers.get("X-Request-ID")}
-                    envelope["result" if status < 400 else "error"] = result
+                    raw, sender = self.request
+                request = json.loads(raw)
+                operation = "/".join(request["operation"])
+                owner.calls.append((operation, request["body"], request))
+                if operation == "session":
+                    status, result = 200, {"context": owner.context}
+                else:
+                    status, result = owner.reply(operation, request["body"])
+                if isinstance(result, bytes):
+                    data = result
+                else:
+                    envelope = {"api": "apps-management/1", "schema_version": 1, "status": status, "ok": status < 300,
+                                "request_id": "different" if owner.wrong_id else request["request_id"]}
+                    envelope["result" if status < 300 else "error"] = result
                     data = json.dumps(envelope).encode()
-                self.send_response(status); self.send_header("Content-Length", str(len(data))); self.end_headers()
-                try: self.wfile.write(data[:-8] if owner.truncate else data)
-                except (BrokenPipeError, ConnectionResetError): pass
-            do_GET = handle_request
-            do_POST = handle_request
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.worker = threading.Thread(target=lambda: self.server.serve_forever(poll_interval=.02), daemon=True)
+                try:
+                    if owner.protocol == "tcp":
+                        self.request.sendall(struct.pack("!I", len(data)) + (data[:-8] if owner.truncate else data))
+                    else:
+                        sender.sendto(data[:-8] if owner.truncate else data, self.client_address)
+                except OSError:
+                    pass
+
+        server_type = socketserver.ThreadingTCPServer if self.protocol == "tcp" else socketserver.ThreadingUDPServer
+        self.server = server_type(("127.0.0.1", 0), Handler)
+        if self.protocol == "udp":
+            self.server.max_packet_size = 65535
+        self.worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": .02}, daemon=True)
         self.worker.start()
-        self.client = ManagementClient(f"http://127.0.0.1:{self.server.server_port}", timeout=1)
+        self.client = ManagementClient(f"{self.protocol}://127.0.0.1:{self.server.server_address[1]}", timeout=1)
+
     def tearDown(self):
-        self.server.shutdown(); self.server.server_close(); self.worker.join()
+        self.server.shutdown()
+        self.server.server_close()
+        self.worker.join()
+
     def error(self, call, code):
         with self.assertRaises(ManagementError) as caught:call()
         self.assertEqual(caught.exception.code,code)
         self.assertTrue(caught.exception.request_id)
         return caught.exception
-    def test_types_separate_from_instances_and_encode_name(self):
-        self.reply=lambda p,b:(200, [{"name":"sdk::Source"}] if p=="types" else {"name":"sdk::Source","interface":{"event_inputs":[]}})
-        self.assertEqual(self.client.list_block_types(),[{"name":"sdk::Source"}])
-        self.assertEqual(self.client.get_block_type("sdk::Source")["name"],"sdk::Source")
-        self.assertEqual(self.calls[-1][0],"types/sdk%3A%3ASource")
+    def test_types_separate_from_instances_and_preserve_name(self):
+        self.reply=lambda p,b:(200, [{"name":"sdk::源/Source"}] if p=="types" else {"name":"sdk::源/Source","interface":{"event_inputs":[]}})
+        self.assertEqual(self.client.list_block_types(),[{"name":"sdk::源/Source"}])
+        self.assertEqual(self.client.get_block_type("sdk::源/Source")["name"],"sdk::源/Source")
+        self.assertEqual(self.calls[-1][0],"types/sdk::源/Source")
         self.assertFalse(any(path=="session" for path,body,headers in self.calls))
     def test_runtime_selector_is_bound_on_discovery_bootstrap_and_commands(self):
         client = ManagementClient(self.client.base_url, runtime_id="device-b")
@@ -96,7 +118,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(client.list_runtimes(), [])
         client.write_parameter("app.Source.IN", 42)
         self.assertEqual([row[0] for row in self.calls], ["runtimes", "session", "parameters/write"])
-        self.assertTrue(all(row[2]["X-Runtime-Id"] == "device-b" for row in self.calls))
+        self.assertTrue(all(row[2]["runtime_id"] == "device-b" for row in self.calls))
         for invalid in ("bad\r\nheader", "../device", "", 4):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 ManagementClient(self.client.base_url, runtime_id=invalid)
@@ -113,10 +135,11 @@ class ProtocolTests(unittest.TestCase):
         self.client.delete_connection("app.Source.Value","app.Sink.X")
         for p,b,h in self.calls[1:]:
             self.assertEqual(set(b),{"source","destination"})
-            self.assertEqual(h["X-Management-Context"],self.context)
-            self.assertNotIn("X-Csrf-Token",h)
-            self.assertNotIn("Authorization",h)
-            self.assertNotIn("Origin",h)
+            self.assertEqual(h["context"],self.context)
+            fields = {"api", "operation", "request_id", "runtime_id", "context", "body"}
+            if self.protocol == "udp":
+                fields.add("sent_at")
+            self.assertEqual(set(h), fields)
         self.assertEqual(len(self.calls),3)
     def test_write_and_event_remain_separate(self):
         self.reply=lambda p,b:(200,{"accepted":True} if p=="events/trigger" else {"completed":True})
@@ -164,13 +187,8 @@ class ProtocolTests(unittest.TestCase):
         self.client.list_instances();self.context="current-two"
         self.reply=lambda p,b:(409,{"code":"MG_SESSION_CHANGED","message":"Reconnect explicitly"})
         self.error(lambda:self.client.trigger_event("a.REQ"),"MG_SESSION_CHANGED")
-        self.assertEqual(self.calls[-1][2]["X-Management-Context"],"current-one")
+        self.assertEqual(self.calls[-1][2]["context"],"current-one")
         self.assertEqual(sum(p=="session" for p,b,h in self.calls),1)
-    def test_csrf_change_never_retries_mutation(self):
-        self.client.list_instances();self.csrf="new-csrf"
-        self.reply=lambda p,b:(403,{"code":"csrf_rejected"})
-        self.error(lambda:self.client.trigger_event("a.REQ"),"csrf_rejected")
-        self.assertEqual(len(self.calls),3)
     def test_timeout_all_mutations_no_repeat(self):
         self.client.list_instances();self.client.timeout=.02
         def reply(p,b):time.sleep(.08);return 200,{"completed":True}
@@ -194,24 +212,36 @@ class ProtocolTests(unittest.TestCase):
                               (lambda:self.client.trigger_event("a.REQ"),True),
                               (lambda:self.client.read_parameter("a.IN"),False)):
             before=len(self.calls)
-            error=self.error(call,"SDK_TRANSPORT")
-            self.assertIsInstance(error.__cause__,http.client.IncompleteRead)
-            self.assertEqual(error.http_status,200)
-            self.assertEqual(error.request_id,self.calls[-1][2]["X-Request-Id"])
+            error=self.error(call, "SDK_TRANSPORT" if self.protocol == "tcp" else "SDK_PROTOCOL")
+            self.assertIsNone(error.status)
+            self.assertEqual(error.request_id,self.calls[-1][2]["request_id"])
             self.assertEqual(error.outcome_unknown,mutating)
             self.assertEqual(len(self.calls),before+1)
         self.truncate=False
         self.assertTrue(self.client.write_parameter("a.IN",2)["completed"])
-    def test_http_exception_before_headers_preserves_identity(self):
+    def test_unmatched_error_cannot_confirm_rejection(self):
         self.client.list_instances()
-        for exception in (http.client.BadStatusLine("broken"),http.client.RemoteDisconnected("closed")):
-            with patch.object(self.client._opener,"open",side_effect=exception) as opened:
-                error=self.error(lambda:self.client.trigger_event("a.REQ"),"SDK_TRANSPORT")
-            self.assertIs(error.__cause__,exception)
-            self.assertEqual(error.request_id,opened.call_args.args[0].get_header("X-request-id"))
-            self.assertIsNone(error.http_status)
-            self.assertTrue(error.outcome_unknown)
-            opened.assert_called_once()
+        self.reply = lambda operation, body: (409, {"code": "RD721"})
+        self.wrong_id = True
+        error = self.error(lambda: self.client.trigger_event("a.REQ"), "SDK_PROTOCOL")
+        self.assertTrue(error.outcome_unknown)
+        self.assertEqual(error.request_id, self.calls[-1][2]["request_id"])
+        self.assertEqual(len(self.calls), 3)
+
+    def test_failed_connect_has_known_outcome(self):
+        self.client.list_instances()
+        with patch.object(socket.socket, "connect", side_effect=ConnectionRefusedError("closed")) as connect:
+            error = self.error(lambda: self.client.trigger_event("a.REQ"), "SDK_TRANSPORT")
+        self.assertFalse(error.outcome_unknown)
+        connect.assert_called_once()
+        self.assertEqual(len(self.calls), 2)
+
+    def test_request_size_is_checked_before_network(self):
+        limit = 60 * 1024 if self.protocol == "udp" else 2 * 1024 * 1024 + 8192
+        error = self.error(lambda: self.client.write_parameter("a.IN", "x" * limit), "SDK_REQUEST_SIZE")
+        self.assertFalse(error.outcome_unknown)
+        self.assertEqual(self.calls, [])
+
     def test_foreign_runtime_envelope_and_bad_json_rejected(self):
         self.reply=lambda p,b:(200,b'{"api":"runtime-api/1","ok":true,"result":{}}')
         self.error(self.client.list_instances,"SDK_PROTOCOL")
@@ -220,12 +250,28 @@ class ProtocolTests(unittest.TestCase):
     def test_argument_validation_before_sending(self):
         for timeout in (0,-1,True,float('nan')):
             with self.assertRaises(ValueError):ManagementClient(timeout=timeout)
-        with self.assertRaises(ValueError):ManagementClient('file:///etc/passwd')
+        for endpoint in ("file:///etc/passwd", "http://127.0.0.1:8080", "udp://127.0.0.1:0",
+                         "tcp://user@localhost", "udp://127.0.0.1:8081/path"):
+            with self.assertRaises(ValueError):
+                ManagementClient(endpoint)
+        self.assertEqual(ManagementClient().transport, "tcp")
         with self.assertRaises(ValueError):self.client.write_parameter("a.IN",float('inf'))
         self.assertEqual(self.calls,[])
     def test_malformed_error_preserves_correlation(self):
-        self.reply=lambda p,b:(500,b'{"schema_version":1,"ok":false,"error":"invalid"}')
-        error=self.error(lambda:self.client.trigger_event("a.REQ"),"SDK_PROTOCOL")
+        self.client.list_instances()
+        self.reply = lambda operation, body: (500, {"code": 42})
+        error = self.error(lambda: self.client.trigger_event("a.REQ"), "SDK_PROTOCOL")
         self.assertTrue(error.outcome_unknown)
+        self.assertEqual(error.request_id, self.calls[-1][2]["request_id"])
 
-if __name__=='__main__':unittest.main()
+
+class TcpProtocolTests(ProtocolTests, unittest.TestCase):
+    pass
+
+
+class UdpProtocolTests(ProtocolTests, unittest.TestCase):
+    protocol = "udp"
+
+
+if __name__ == "__main__":
+    unittest.main()

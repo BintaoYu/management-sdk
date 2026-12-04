@@ -25,6 +25,17 @@ class ProtocolTests:
         self.assertEqual([p for p, _, _ in self.calls], ['session', 'topology/plan', 'topology/apply', 'topology/recover'])
         self.assertTrue(all(h['context'] == self.context for p, b, h in self.calls[1:]))
 
+    def test_single_request_batch_uses_one_write(self):
+        changes = [{"operation": "DELETE", "type": "Event", "source": "A.OUT", "destination": "B.IN"},
+                   {"operation": "CREATE", "type": "Event", "source": "A.OUT", "destination": "C.IN"}]
+        self.client.apply_topology_update(changes, expected_revision=7, activation_id="act", plan_and_apply=True)
+        self.assertEqual([path for path, _, _ in self.calls], ["session", "topology/apply"])
+        self.assertEqual(self.calls[-1][1]["changes"], changes)
+        self.assertNotIn("plan_sha256", self.calls[-1][1])
+        with self.assertRaises(ValueError):
+            self.client.apply_topology_update(changes, expected_revision=7, activation_id="act",
+                                              plan_and_apply=True, plan_sha256="a" * 64)
+
     def test_topology_timeout_separates_validation_from_unknown_writes(self):
         self.client.list_instances()
         self.client.timeout = .02

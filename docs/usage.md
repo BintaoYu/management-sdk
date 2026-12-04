@@ -91,7 +91,7 @@ print(created["completed"], created["applied"])
 ```
 
 连接增删仅操作已有编译实例和端口。Apps 从端口定义推断 Event/Data，内部读取指定当前
-连接部署的修订，Runtime 保留 CAS、所有权、ABI、单驱动和容量检查。读与写间的修订冲突
+连接部署的修订，将单项变更按同一批量拓扑事务规划、排空并提交。需同时生效的增删请组成一份 changes 清单，调用 plan_topology_update 和 apply_topology_update。Runtime 保留 CAS、所有权、ABI、单驱动和容量检查。读与写间的修订冲突
 直接反馈 RD721，不刷新后自动重试覆盖。
 
 连接操作同步完成，返回 completed、applied 和可关联 request_id；复杂实际应用回执、新修订
@@ -117,6 +117,8 @@ result = client.apply_topology_update(changes, expected_revision=revision,
 print(result["completed"], result.get("participants", result.get("operation")))
 print(client.get_status()["topology_update"])
 ```
+
+单 Runtime 的自动化调用也可跳过单独审阅请求：`client.apply_topology_update(changes, expected_revision=revision, activation_id=activation_id, plan_and_apply=True)`。全部变更一次下发，Runtime 在该请求内规划并校验最终图。需要人审或多 Runtime 协调时使用上面的候选摘要方式。
 
 `plan_topology_update` 只读，失败不标成未知写入。提交不会自动重新规划、刷新 revision 或重试。
 `get_status` 同时返回当前连接 revision 和 Runtime 的 `topology_update` 事务记录；跨版本读回冲突会明确报错。

@@ -156,10 +156,14 @@ class ManagementClient:
         return self._request(("topology", "plan"), {"changes": changes, "expected_revision": expected_revision})
 
     def apply_topology_update(self, changes: list, *, expected_revision: int,
-                              plan_sha256: str, activation_id: str, timeout_ms: int = 5000) -> dict:
-        """Apply exactly the reviewed candidate, without refresh or retry."""
+                              activation_id: str, plan_sha256: Optional[str] = None,
+                              plan_and_apply: bool = False, timeout_ms: int = 5000) -> dict:
+        """Apply a reviewed plan or explicitly send one change list to a single Runtime."""
+        if type(plan_and_apply) is not bool or plan_and_apply == (plan_sha256 is not None):
+            raise ValueError("choose a reviewed plan_sha256 or explicit plan_and_apply")
         return self._request(("topology", "apply"), {"changes": changes, "expected_revision": expected_revision,
-            "plan_sha256": plan_sha256, "activation_id": activation_id, "timeout_ms": timeout_ms})
+            **({"plan_and_apply": True} if plan_and_apply else {"plan_sha256": plan_sha256}),
+            "activation_id": activation_id, "timeout_ms": timeout_ms})
 
     def recover_topology_update(self, transaction_id: str, *, action: str, timeout_ms: int = 5000) -> dict:
         """Request abort/finish of the transaction observed in get_status()."""

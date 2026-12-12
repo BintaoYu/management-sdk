@@ -161,10 +161,15 @@ class ProtocolTests:
         with self.assertRaises(TypeError):self.client.trigger_event("app.Source.REQ",payload=b"x")
     def test_function_block_lifecycle_uses_typed_instance_routes(self):
         self.reply=lambda p,b:(200,{"completed":True,"function_blocks":[{"Name":"app.FB","State":"STOPPED"}]})
-        for action in ("start", "stop", "kill", "reset"):
+        for action in ("create", "switch", "delete", "start", "stop", "kill", "reset"):
             self.assertTrue(getattr(self.client, action + "_function_block")("app.FB")["completed"])
             self.assertEqual(self.calls[-1][0], "function-blocks/" + action)
             self.assertEqual(self.calls[-1][1], {"reference":"app.FB"})
+
+    def test_single_migration_request(self):
+        self.reply = lambda p,b: (200, {"completed": True})
+        self.assertTrue(self.client.migrate_function_block("app.A", "app.B")["completed"])
+        self.assertEqual(self.calls[-1][:2], ("function-blocks/migrate", {"source":"app.A", "destination":"app.B"}))
 
     def test_unfinished_function_block_operation_has_unknown_outcome(self):
         self.reply=lambda p,b:(409,{"code":"RD_OPERATION_INCOMPLETE","message":"operation accepted but incomplete"})

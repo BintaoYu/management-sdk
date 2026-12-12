@@ -7,7 +7,7 @@ Management SDK 是同步 Python 客户端，通过 Apps 的 TCP 或 UDP 管理�
 
 ## 安装
 
-当前源码版本为 0.6.0，支持多 Runtime 选择、功能块生命周期和固定实例 Event/Data 批量拓扑接口。分发状态见[验证记录](docs/verification.md)。
+当前源码版本为 0.9.0，支持多 Runtime 选择、功能块生命周期、共享队列执行权切换、单次请求迁移（`client.migrate_function_block(source, destination)`）和固定实例 Event/Data 批量拓扑接口。分发状态见[验证记录](docs/verification.md)。
 
 安装前核对检出或 wheel 的版本。首次使用按以下步骤获取源码并安装；已有配套检出或分发包时可直接安装。
 

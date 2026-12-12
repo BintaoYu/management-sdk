@@ -180,6 +180,22 @@ class ManagementClient:
     def trigger_event(self, reference: str) -> dict:
         return self._request(("events", "trigger"), {"reference": reference})
 
+    def create_function_block(self, reference: str) -> dict:
+        """Construct a fresh IDLE object at a vacant managed declaration."""
+        return self._request(("function-blocks", "create"), {"reference": reference})
+
+    def migrate_function_block(self, source: str, destination: str) -> dict:
+        """Create, switch a shared inbox and retire the source in one operation."""
+        return self._request(("function-blocks", "migrate"), {"source": source, "destination": destination})
+
+    def switch_function_block(self, reference: str) -> dict:
+        """Acquire the shared inbox and business state of this prepared target."""
+        return self._request(("function-blocks", "switch"), {"reference": reference})
+
+    def delete_function_block(self, reference: str) -> dict:
+        """Remove an inactive detached instance or retire a switched-out executor."""
+        return self._request(("function-blocks", "delete"), {"reference": reference})
+
     def start_function_block(self, reference: str) -> dict:
         return self._request(("function-blocks", "start"), {"reference": reference})
 

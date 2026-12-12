@@ -54,7 +54,7 @@ print(client.list_instances())
 和内部参数定义。类型库在无运行应用时仍可查询。
 
 `list_instances()` 只查询当前 Runtime 中编译、部署的实例，返回 name、type、container、state、
-host_state、event_ports 与 data_ports。`state` 是 FB 的 `IDLE/RUNNING/STOPPED/KILLED/UNKNOWN`，`host_state` 是承载执行器状态，两者独立。
+host_state、event_ports 与 data_ports。`state` 是 FB 的 `ABSENT/IDLE/RUNNING/STOPPED/KILLED/UNKNOWN`，`host_state` 是承载执行器状态，两者独立。
 实际引用以 name/端口查询结果为准，如 `app.Source.IN`。
 库定义描述可用参数；旧程序若未编译对应读写回调，实际参数访问会返回明确的 Runtime 错误，
 须由管理员用匹配原生 SDK 重建。
@@ -67,6 +67,19 @@ client.reset_function_block("app.Source")
 client.start_function_block("app.Source")
 # client.kill_function_block("app.Source")
 ```
+
+对启用实例管理的 Basic FB，调用 `client.create_function_block("app.PlaceB")` 在空位构造初始状态为 IDLE 的对象。调用 START 后才能执行业务。停止并断开全部事件与数据连接后，可以调用 `client.delete_function_block("app.PlaceB")`。声明仍可查询，状态为 ABSENT，同名重建恢复编译初值。
+
+若应用为同机同类型的一对末端功能块启用了 `SharedInbox`，可调用
+`client.migrate_function_block("app.PlaceA", "app.PlaceB")`，由 Runtime 在一个操作内完成目标创建、执行权切换和源端执行句柄回收。
+成功时 `function_blocks` 依次返回目标 IDLE、目标 RUNNING、源 ABSENT，三行的 `StateId` 一致。
+源端回收失败时，检查错误详情中的 `completed` 已确认步骤和 `failed_instance`。若已确认 RUNNING，目标已经接管。
+应答丢失时结果未知，应先查询实例，不能据此推断已回滚。调用要求 Apps 和 Runtime 均支持 MIGRATE。
+
+需要逐步控制时可依次调用
+`client.create_function_block("app.PlaceB")`、`client.switch_function_block("app.PlaceB")`、
+`client.delete_function_block("app.PlaceA")`，每次确认 `completed` 后继续。
+此时目标接管已有业务状态和输入队列，源容器仍承载入口。超时后先查询两端实例状态，不自动重发。
 
 上述命令只控制指定编译实例；复合实例包含其内部子实例。STOP 保留变量，RESET 恢复参数化初值及 ECC 初始状态。
 允许的转换为 IDLE→START→RUNNING，RUNNING→STOP→STOPPED，RUNNING→KILL→KILLED，STOPPED→START→RUNNING，

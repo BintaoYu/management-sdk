@@ -2,4 +2,4 @@
 from .client import ManagementClient, ManagementError
 
 __all__ = ["ManagementClient", "ManagementError"]
-__version__ = "0.6.0"
+__version__ = "0.9.0"

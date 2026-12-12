@@ -1,8 +1,10 @@
 # SDK 验证
 
-当前源码为 0.6.0，使用 `apps-management/1` 管理协议。SDK 默认使用 TCP，也可选择 UDP。使用方法见[客户端说明](usage.md)。
+当前源码为 0.9.0，使用 `apps-management/1` 管理协议。SDK 默认使用 TCP，也可选择 UDP。使用方法见[客户端说明](usage.md)。
 
-| 项目 | 2026-11-23 验证结果 |
+0.9.0 在隔离的 Linux Python 3.12 环境构建并安装 wheel 后通过 54 项协议单测，覆盖 TCP、UDP 的单次迁移请求、实例创建、共享队列切换和删除请求。回环夹具验证请求路径与响应，真实容器迁移使用 Runtime 管理接口。未上传包索引。
+
+| 项目 | 0.6.0 历史验证结果（2026-11-23） |
 | --- | --- |
 | 独立分发 | Linux / Python 3.12 在仓库外的虚拟环境构建、安装并导入 `management_sdk-0.6.0-py3-none-any.whl`。wheel 未上传包索引 |
 | wheel SHA-256 | `241708715c250c768e8afdc659cc87bfcf8fc96a07989bd8e89495f3eebc4537` |
